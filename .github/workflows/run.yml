@@ -61,6 +61,12 @@ on:
       rigour_config:
         description: Diagnostic runs only - the free Rigour entrant with this rigour.yml (a path in the repo)
         default: ""
+      max_billed_usd:
+        description: OpenRouter paid runs - a second hard cap in billed dollars (the key's usage since the run began), checked before every paid review; empty = none
+        default: ""
+      billed_bound:
+        description: With max_billed_usd - the most one paid review may bill
+        default: "0.25"
       seal_to:
         description: A private run - an RSA public key (PEM, base64 on one line). Each repo job scores itself and uploads only sealed records; no plaintext artifact, no draft release
         default: ""
@@ -82,6 +88,7 @@ jobs:
       repos: ${{ steps.repos.outputs.repos }}
       paid: ${{ steps.paid.outputs.paid }}
       claude_code: ${{ steps.paid.outputs.claude_code }}
+      billed_start: ${{ steps.billed.outputs.start }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -114,6 +121,12 @@ jobs:
         run: |
           core=$(python -c "from bench.adapters.rigour import VERSION; print(VERSION)")
           npm install --prefix "$RUNNER_TEMP/rigour" --no-save "@rigour-labs/core@${core}"
+      - name: Read the key's billed usage once for the whole run (max_billed_usd only; the key is in this step alone)
+        id: billed
+        if: steps.paid.outputs.paid == 'true' && inputs.max_billed_usd != ''
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+        run: echo "start=$(python -c 'from bench.labels.openrouter import key_usage; print(key_usage())')" >> "$GITHUB_OUTPUT"
       - name: Fix the run record once (start time, entrant versions, label blob hashes, paid settings)
         env:
           ENTRANTS: ${{ inputs.entrants }}
@@ -128,6 +141,9 @@ jobs:
           DIAGNOSTIC: ${{ inputs.diagnostic }}
           RIGOUR_VERSION: ${{ inputs.rigour_version }}
           RIGOUR_CONFIG: ${{ inputs.rigour_config }}
+          MAX_BILLED: ${{ inputs.max_billed_usd }}
+          BILLED_BOUND: ${{ inputs.billed_bound }}
+          BILLED_START: ${{ steps.billed.outputs.start }}
         run: |
           paid_args=(--max-heads "$MAX_HEADS")
           if [ -n "$SUBSAMPLE" ]; then paid_args+=(--subsample "$SUBSAMPLE"); fi
@@ -137,6 +153,9 @@ jobs:
           if [ "$PAID" = "true" ]; then
             paid_args+=(--model "$MODEL" --max-usd "$MAX_USD" --provider "$PROVIDER")
             paid_args+=(--rigour-core "$RUNNER_TEMP/rigour/node_modules/@rigour-labs/core")
+            if [ -n "$MAX_BILLED" ]; then
+              paid_args+=(--max-billed-usd "$MAX_BILLED" --billed-start "$BILLED_START" --billed-bound "$BILLED_BOUND")
+            fi
             for bound in $HEAD_BOUNDS; do paid_args+=(--head-bound "$bound"); done
           fi
           # word splitting of ENTRANTS is intended: one argument per entrant name
@@ -228,6 +247,9 @@ jobs:
           RIGOUR_VERSION: ${{ inputs.rigour_version }}
           RIGOUR_CONFIG: ${{ inputs.rigour_config }}
           SEALED: ${{ inputs.seal_to != '' }}
+          MAX_BILLED: ${{ inputs.max_billed_usd }}
+          BILLED_BOUND: ${{ inputs.billed_bound }}
+          BILLED_START: ${{ needs.start.outputs.billed_start }}
         run: |
           paid_args=(--max-heads "$MAX_HEADS")
           if [ -n "$SUBSAMPLE" ]; then paid_args+=(--subsample "$SUBSAMPLE"); fi
@@ -245,6 +267,10 @@ jobs:
           PY
           )
             paid_args+=(--model "$MODEL" --max-usd "$share" --provider "$PROVIDER")
+            # the billed cap is the whole run's, shared by every repo job through one start reading
+            if [ -n "$MAX_BILLED" ]; then
+              paid_args+=(--max-billed-usd "$MAX_BILLED" --billed-start "$BILLED_START" --billed-bound "$BILLED_BOUND")
+            fi
             for bound in $HEAD_BOUNDS; do paid_args+=(--head-bound "$bound"); done
           fi
           # word splitting of ENTRANTS is intended: one argument per entrant name

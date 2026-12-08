@@ -11,6 +11,7 @@ from bench.adapters import PaidSettings, select_adapters
 from bench.adapters.claude_cli import CLAUDE_CODE_VERSION, PROVIDERS
 from bench.adapters.rigour import VERSION as RIGOUR_VERSION
 from bench.adapters.tool_access import ToolAccessError, check_parity, pinned_rigour_source, tool_record
+from bench.harness.billed import BilledGuard
 from bench.harness.budget import Budget, BudgetError
 from bench.collect.corpus import CorpusError, read_corpus
 from bench.harness import override
@@ -53,6 +54,10 @@ def add_paid_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-usd", type=float, help="paid entrants: hard dollar cap for this invocation")
     parser.add_argument("--head-bound", action="append", default=[], metavar="ENTRANT=USD",
                         help="paid entrants: per-head upper bound from the run estimate (repeatable)")
+    parser.add_argument("--max-billed-usd", type=float,
+                        help="openrouter only: a second hard cap, on the key's billed usage since --billed-start")
+    parser.add_argument("--billed-start", type=float, help="with --max-billed-usd: the key's usage when the run began")
+    parser.add_argument("--billed-bound", type=float, help="with --max-billed-usd: the most one paid review may bill")
     parser.add_argument("--provider", choices=PROVIDERS, default="anthropic",
                         help="paid entrants: one provider for all (openrouter reads OPENROUTER_API_KEY)")
     parser.add_argument("--subsample", type=Path, help="a committed selection file: only its pull requests run")
@@ -76,7 +81,19 @@ def paid_settings(args: argparse.Namespace) -> tuple[PaidSettings | None, Budget
         except ValueError as exc:
             raise ValueError(f"--head-bound {item!r}: expected ENTRANT=USD") from exc
     return (PaidSettings(model=args.model or "", max_usd=args.max_usd, head_bounds=bounds, provider=args.provider),
-            Budget(args.max_usd, bounds))
+            Budget(args.max_usd, bounds, billed=billed_guard(args)))
+
+
+def billed_guard(args: argparse.Namespace) -> BilledGuard | None:
+    """The billed-dollar stop, when asked for; ValueError when it is incomplete or not through OpenRouter."""
+    given = [args.max_billed_usd, args.billed_start, args.billed_bound]
+    if all(value is None for value in given):
+        return None
+    if any(value is None for value in given) or args.provider != "openrouter":
+        raise ValueError("--max-billed-usd needs --billed-start, --billed-bound and --provider openrouter")
+    if args.max_billed_usd <= 0 or args.billed_bound <= 0:
+        raise ValueError("--max-billed-usd and --billed-bound must be above 0")
+    return BilledGuard(args.max_billed_usd, args.billed_start, args.billed_bound)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -150,6 +167,8 @@ def paid_record(args: argparse.Namespace, adapters: list) -> dict | None:
         return None
     record = {"model": args.model, "provider": args.provider, "timeout_s": args.timeout,
               "claude_code": CLAUDE_CODE_VERSION, "max_usd": args.max_usd, "head_bounds": args.head_bound,
+              **({"max_billed_usd": args.max_billed_usd, "billed_bound": args.billed_bound}
+                 if args.max_billed_usd is not None else {}),
               "cap_counts": "each review's reported cost: Claude Code's list-price estimate (total_cost_usd, "
                             "Rigour's spent_usd), not the provider's bill; the billed amount is in the run's notes",
               "tools": tool_record()}

@@ -74,3 +74,27 @@ def test_a_model_run_reporting_zero_dollars_is_no_usage():
     assert (out.verdict, out.charged, budget.spent) == ("error", "bound", 0.6)
     cached = settle_review(Paid(), ReviewOutput([], "pass", cost_usd=0.0, model_runs=0), budget)
     assert (cached.verdict, budget.spent) == ("pass", 0.6)           # nothing ran: $0 is honest
+
+
+def test_billed_guard_stops_before_the_billed_cap_and_stays_stopped():
+    from bench.harness.billed import BilledGuard
+    readings = iter([10.0, 10.5, 10.85, 10.0])
+    guard = BilledGuard(max_usd=1.0, start_usd=10.0, bound_usd=0.2, read_usage=lambda: next(readings))
+    budget = Budget(max_usd=100.0, estimate_per_head={"p": 1.0}, billed=guard)
+    assert budget.allows_review("p") and budget.allows_review("p")   # 0.0 and 0.5 billed: room for 0.2 more
+    gate = paid_gate(Paid(), budget)                                   # 0.85 + 0.2 > 1.0
+    assert gate["verdict"] == "not_scored" and "billed" in gate["error"]
+    assert not budget.allows_review("p")                               # never resumes
+    assert budget.as_record()["billed"]["billed_usd_at_last_check"] == 0.85
+
+
+def test_billed_guard_fails_closed_when_usage_cannot_be_read():
+    from bench.harness.billed import BilledGuard
+    from bench.labels.openrouter import OpenRouterError
+
+    def unreadable():
+        raise OpenRouterError("HTTP 500")
+    budget = Budget(max_usd=100.0, estimate_per_head={"p": 1.0},
+                    billed=BilledGuard(max_usd=5.0, start_usd=0.0, bound_usd=0.2, read_usage=unreadable))
+    gate = paid_gate(Paid(), budget)
+    assert gate["verdict"] == "not_scored" and "fail closed" in gate["error"]
