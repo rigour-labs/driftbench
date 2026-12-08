@@ -17,6 +17,9 @@ on:
       max_listed:
         description: Closed PRs to list per repo
         default: "600"
+      repos:
+        description: Only these enabled repos (space separated, e.g. "zulip/zulip eslint/eslint"); empty = every enabled repo
+        default: ""
 
 permissions:
   contents: read
@@ -51,7 +54,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAX_PRS: ${{ inputs.max_prs }}
           MAX_LISTED: ${{ inputs.max_listed }}
-        run: python -m bench collect --max-prs "$MAX_PRS" --max-listed "$MAX_LISTED"
+          REPOS: ${{ inputs.repos }}
+        run: |
+          repo_args=()
+          for repo in $REPOS; do repo_args+=(--repo "$repo"); done
+          python -m bench collect --max-prs "$MAX_PRS" --max-listed "$MAX_LISTED" "${repo_args[@]}"
       - name: Points
         env:
           GH_TOKEN: ${{ github.token }}

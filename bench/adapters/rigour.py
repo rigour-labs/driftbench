@@ -15,7 +15,7 @@ from pathlib import Path
 
 from bench.harness.types import AdapterError, Finding, ReviewInput, ReviewOutput
 
-VERSION = "7.0.0"
+VERSION = "7.3.0"
 NON_BLOCKING_LISTS = ("advisory", "file_findings", "context_findings")
 
 
