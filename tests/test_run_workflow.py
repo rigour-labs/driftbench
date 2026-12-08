@@ -36,15 +36,15 @@ def test_the_review_job_runs_node_22_and_the_pinned_cli_must_start():
 def test_records_are_uploaded_even_when_the_check_fails():
     review = steps("review")
     check = next(i for i, s in enumerate(review) if "bench.release_check" in s.get("run", ""))
-    upload = next(i for i, s in enumerate(review) if "upload-artifact" in s.get("uses", ""))
-    assert check < upload and review[upload]["if"] == "always()"
+    upload = next(i for i, s in enumerate(review) if s.get("with", {}).get("name", "").startswith("runs-"))
+    assert check < upload and review[upload]["if"] == "always() && inputs.seal_to == ''"
     assert "if python -m bench.release_check" in review[check]["run"] and "else" in review[check]["run"]
 
 
 def test_records_that_failed_the_check_are_kept_three_days_and_passing_ones_ninety():
     review = steps("review")
     check = next(s for s in review if "bench.release_check" in s.get("run", ""))
-    upload = next(s for s in review if "upload-artifact" in s.get("uses", ""))
+    upload = next(s for s in review if s.get("with", {}).get("name", "").startswith("runs-"))
     assert check["id"] == "check" and "passed=true" in check["run"] and "passed=false" in check["run"]
     assert upload["with"]["retention-days"] == "${{ steps.check.outputs.passed == 'true' && 90 || 3 }}"
     notes = next(s for s in steps("draft-release") if "notes.md" in s.get("run", ""))
@@ -66,3 +66,16 @@ def test_a_diagnostic_run_is_never_scored_and_its_draft_says_so():
     assert '[ -z "$DIAGNOSTIC" ]' in score["run"]
     notes = next(s for s in steps("draft-release") if "notes.md" in s.get("run", ""))
     assert "DIAGNOSTIC run, never scored: it is not a result." in notes["run"] and 'diagnostic-$NAME' in notes["run"]
+
+
+def test_a_sealed_run_uploads_nothing_readable_and_makes_no_release():
+    review = steps("review")
+    uploads = [s for s in review if "upload-artifact" in s.get("uses", "")]
+    sealed = [s for s in uploads if s["with"]["name"].startswith("sealed-")]
+    assert len(uploads) == 2 and len(sealed) == 1
+    assert sealed[0]["if"] == "always() && inputs.seal_to != ''" and sealed[0]["with"]["path"] == "sealed"
+    seal = next(i for i, s in enumerate(review) if "seal.sh" in s.get("run", ""))
+    assert seal < review.index(sealed[0])
+    assert "inputs.seal_to == ''" in JOBS["score"]["if"]
+    run = next(s for s in review if "python -m bench run" in s.get("run", ""))
+    assert '_logs/run-' in run["run"] and '2>&1' in run["run"]

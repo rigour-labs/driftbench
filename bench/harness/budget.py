@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import dataclasses
 
+from bench.harness.billed import BilledGuard
+
 
 class BudgetError(ValueError):
     pass
@@ -25,6 +27,7 @@ class Budget:
     spent: float = 0.0
     largest: dict[str, float] = dataclasses.field(default_factory=dict)
     exhausted: bool = False
+    billed: BilledGuard | None = None  # a second stop in the provider's billed dollars (bench/harness/billed.py)
 
     def per_head_bound(self, entrant: str) -> float:
         if entrant not in self.estimate_per_head:
@@ -35,6 +38,8 @@ class Budget:
         """Whether one more review by `entrant` fits; once one doesn't, nothing paid does."""
         if not self.exhausted and self.spent + self.per_head_bound(entrant) > self.max_usd:
             self.exhausted = True
+        if not self.exhausted and self.billed is not None and not self.billed.allows():
+            self.exhausted = True
         return not self.exhausted
 
     def add_cost(self, entrant: str, cost_usd: float) -> None:
@@ -43,4 +48,5 @@ class Budget:
 
     def as_record(self) -> dict:
         return {"max_usd": self.max_usd, "spent_usd": self.spent, "estimate_per_head": self.estimate_per_head,
-                "largest_per_head": self.largest, "exhausted": self.exhausted}
+                "largest_per_head": self.largest, "exhausted": self.exhausted,
+                **({"billed": self.billed.as_record()} if self.billed is not None else {})}

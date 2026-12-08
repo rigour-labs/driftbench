@@ -30,6 +30,8 @@ def paid_gate(adapter: Adapter, budget: Budget | None) -> dict | None:
     if budget is None:
         return not_scored("budget: a paid entrant needs --max-usd")
     if not budget.allows_review(adapter.name):
+        if budget.billed is not None and budget.billed.stop_reason:
+            return not_scored(budget.billed.stop_reason)
         return not_scored(f"budget: ${budget.spent:.2f} spent of ${budget.max_usd:.2f}; "
                           f"this review could cost up to ${budget.per_head_bound(adapter.name):.2f}")
     return None

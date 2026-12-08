@@ -37,6 +37,29 @@ repos:
     pinned_at: "2026-10-08T15:58:16Z"
     enabled: true
 
+  # Added for the replay benchmark of permissively licensed JavaScript and
+  # Python projects with human review history (zulip above is the fourth).
+  - name: eslint/eslint
+    licence: MIT
+    default_branch: main
+    pin: fe57bdc2c384c888f74a5fd3a0c415758848d107
+    pinned_at: "2026-12-08T15:28:39Z"
+    enabled: true
+
+  - name: wagtail/wagtail
+    licence: BSD-3-Clause
+    default_branch: main
+    pin: 07d8dae17b797db236c4789685b2dc470fd7745b
+    pinned_at: "2026-12-07T17:59:43Z"
+    enabled: true
+
+  - name: astropy/astropy
+    licence: BSD-3-Clause
+    default_branch: main
+    pin: eebbbf3dfef57ffbcacd288e34ce86c553b1cc4e
+    pinned_at: "2026-12-08T00:59:47Z"
+    enabled: true
+
   - name: apache/superset
     licence: Apache-2.0
     default_branch: master

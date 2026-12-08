@@ -1,0 +1,147 @@
+seed: 20261208
+buckets:
+- - 0
+  - 50
+- - 50
+  - 200
+- - 200
+  - 600
+- - 600
+  - null
+sizes_from: free run https://github.com/rigour-labs/driftbench/actions/runs/48109964578
+  (records sealed)
+repos:
+  astropy/astropy:
+    rule: whole pull requests until about 50 heads, stratified by largest diff, seeded
+    prs:
+    - 18987
+    - 19390
+    - 20108
+    - 20447
+    - 20618
+    - 20657
+    - 20739
+    - 20800
+    - 20824
+    - 20837
+    - 20838
+    - 20862
+    - 20865
+    - 20875
+    - 20911
+    - 20915
+    - 20924
+    - 20926
+    - 20927
+    - 20931
+    - 20935
+    - 20940
+    - 20941
+    - 20949
+    - 20954
+    - 20963
+    - 20969
+    - 21004
+    - 21010
+    - 21020
+    heads: 54
+  eslint/eslint:
+    rule: whole pull requests until about 50 heads, stratified by largest diff, seeded
+    prs:
+    - 19832
+    - 20345
+    - 20548
+    - 21256
+    - 21367
+    - 21419
+    - 21423
+    - 21464
+    - 21487
+    - 21492
+    - 21496
+    - 21518
+    - 21519
+    - 21521
+    - 21525
+    - 21531
+    - 21535
+    - 21536
+    - 21540
+    - 21544
+    - 21555
+    - 21569
+    - 21570
+    - 21577
+    - 21595
+    - 21610
+    - 21614
+    - 21617
+    - 21646
+    heads: 52
+  wagtail/wagtail:
+    rule: whole pull requests until about 50 heads, stratified by largest diff, seeded
+    prs:
+    - 10689
+    - 11082
+    - 11102
+    - 11167
+    - 11463
+    - 11477
+    - 11509
+    - 13380
+    - 13624
+    - 14344
+    - 14379
+    - 14424
+    - 14478
+    - 14534
+    - 14547
+    - 14557
+    - 14558
+    - 14642
+    - 14676
+    - 14681
+    - 14684
+    - 14711
+    - 14721
+    - 14731
+    - 14733
+    - 14737
+    - 14742
+    - 14744
+    - 14757
+    - 14768
+    - 14793
+    - 14801
+    - 14840
+    - 14842
+    heads: 54
+  zulip/zulip:
+    rule: whole pull requests until about 50 heads, stratified by largest diff, seeded
+    prs:
+    - 38630
+    - 38787
+    - 39503
+    - 39593
+    - 39733
+    - 39735
+    - 39973
+    - 40130
+    - 40161
+    - 40165
+    - 40179
+    - 40190
+    - 40192
+    - 40197
+    - 40217
+    - 40233
+    - 40243
+    - 40245
+    - 40248
+    - 40252
+    - 40255
+    - 40259
+    - 40262
+    - 40313
+    - 40314
+    heads: 58

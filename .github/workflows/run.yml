@@ -12,13 +12,22 @@ name: run
 # OPENROUTER_API_KEY for `provider: openrouter`) reaches only the paid review
 # step. The diffs handed to tools (work/runs/*/_scratch) contain the
 # projects' code and are never uploaded.
+#
+# A private run (`seal_to`, an RSA public key) scores each repo in its own job
+# and uploads only records sealed to that key (.github/scripts/seal.sh): no
+# plaintext artifact, no draft release, and the harness's printed counts go
+# into the sealed records, not the log. `corpus_run` takes a collect run's
+# corpus artifact instead of a published corpus release.
 
 on:
   workflow_dispatch:
     inputs:
       corpus_tag:
-        description: Published corpus release tag, e.g. corpus-2026-10-09-123456789
-        required: true
+        description: Published corpus release tag, e.g. corpus-2026-10-09-123456789 (or give corpus_run)
+        default: ""
+      corpus_run:
+        description: Instead of corpus_tag, a collect run's id; its `corpus` artifact is used before its release is published
+        default: ""
       entrants:
         description: Entrants (space separated; `free` = every free entrant)
         default: free
@@ -52,9 +61,19 @@ on:
       rigour_config:
         description: Diagnostic runs only - the free Rigour entrant with this rigour.yml (a path in the repo)
         default: ""
+      max_billed_usd:
+        description: OpenRouter paid runs - a second hard cap in billed dollars (the key's usage since the run began), checked before every paid review; empty = none
+        default: ""
+      billed_bound:
+        description: With max_billed_usd - the most one paid review may bill
+        default: "0.25"
+      seal_to:
+        description: A private run - an RSA public key (PEM, base64 on one line). Each repo job scores itself and uploads only sealed records; no plaintext artifact, no draft release
+        default: ""
 
 permissions:
   contents: read
+  actions: read  # corpus_run: the collect run's artifact
 
 concurrency:
   group: run
@@ -69,6 +88,7 @@ jobs:
       repos: ${{ steps.repos.outputs.repos }}
       paid: ${{ steps.paid.outputs.paid }}
       claude_code: ${{ steps.paid.outputs.claude_code }}
+      billed_start: ${{ steps.billed.outputs.start }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -101,6 +121,12 @@ jobs:
         run: |
           core=$(python -c "from bench.adapters.rigour import VERSION; print(VERSION)")
           npm install --prefix "$RUNNER_TEMP/rigour" --no-save "@rigour-labs/core@${core}"
+      - name: Read the key's billed usage once for the whole run (max_billed_usd only; the key is in this step alone)
+        id: billed
+        if: steps.paid.outputs.paid == 'true' && inputs.max_billed_usd != ''
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+        run: echo "start=$(python -c 'from bench.labels.openrouter import key_usage; print(key_usage())')" >> "$GITHUB_OUTPUT"
       - name: Fix the run record once (start time, entrant versions, label blob hashes, paid settings)
         env:
           ENTRANTS: ${{ inputs.entrants }}
@@ -115,6 +141,9 @@ jobs:
           DIAGNOSTIC: ${{ inputs.diagnostic }}
           RIGOUR_VERSION: ${{ inputs.rigour_version }}
           RIGOUR_CONFIG: ${{ inputs.rigour_config }}
+          MAX_BILLED: ${{ inputs.max_billed_usd }}
+          BILLED_BOUND: ${{ inputs.billed_bound }}
+          BILLED_START: ${{ steps.billed.outputs.start }}
         run: |
           paid_args=(--max-heads "$MAX_HEADS")
           if [ -n "$SUBSAMPLE" ]; then paid_args+=(--subsample "$SUBSAMPLE"); fi
@@ -124,6 +153,9 @@ jobs:
           if [ "$PAID" = "true" ]; then
             paid_args+=(--model "$MODEL" --max-usd "$MAX_USD" --provider "$PROVIDER")
             paid_args+=(--rigour-core "$RUNNER_TEMP/rigour/node_modules/@rigour-labs/core")
+            if [ -n "$MAX_BILLED" ]; then
+              paid_args+=(--max-billed-usd "$MAX_BILLED" --billed-start "$BILLED_START" --billed-bound "$BILLED_BOUND")
+            fi
             for bound in $HEAD_BOUNDS; do paid_args+=(--head-bound "$bound"); done
           fi
           # word splitting of ENTRANTS is intended: one argument per entrant name
@@ -137,11 +169,9 @@ jobs:
       - name: Fetch the frozen corpus
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.corpus_tag }}
-        run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'corpus-*.json' --dir release
-          mkdir -p work/corpus
-          for f in release/corpus-*.json; do mv "$f" "work/corpus/${f#release/corpus-}"; done
+          CORPUS_TAG: ${{ inputs.corpus_tag }}
+          CORPUS_RUN: ${{ inputs.corpus_run }}
+        run: .github/scripts/fetch-corpus.sh
       - id: repos
         env:
           ONLY: ${{ inputs.repos }}
@@ -178,12 +208,9 @@ jobs:
       - name: Fetch the frozen corpus
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.corpus_tag }}
-        run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.json' --dir release
-          mkdir -p work/corpus work/points
-          for f in release/corpus-*.json; do mv "$f" "work/corpus/${f#release/corpus-}"; done
-          for f in release/points-*.json; do mv "$f" "work/points/${f#release/points-}"; done
+          CORPUS_TAG: ${{ inputs.corpus_tag }}
+          CORPUS_RUN: ${{ inputs.corpus_run }}
+        run: .github/scripts/fetch-corpus.sh
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: manifest
@@ -198,8 +225,9 @@ jobs:
           found=$(claude --version | awk '{print $1}')
           if [ "$found" != "$CLAUDE_CODE" ]; then echo "claude CLI is '$found', expected $CLAUDE_CODE" >&2; exit 1; fi
       - name: Review every head (run.json from the start job is kept, never recomputed)
-        # shorter than the job's 350 so the always() steps below still record and upload partial records
-        timeout-minutes: 320
+        # shorter than the job's 350 so the always() steps below still record and upload partial records;
+        # a sealed run also scores in this job, so it leaves room for that
+        timeout-minutes: ${{ inputs.seal_to != '' && 250 || 320 }}
         env:
           ENTRANTS: ${{ inputs.entrants }}
           REPO: ${{ matrix.repo }}
@@ -218,6 +246,10 @@ jobs:
           DIAGNOSTIC: ${{ inputs.diagnostic }}
           RIGOUR_VERSION: ${{ inputs.rigour_version }}
           RIGOUR_CONFIG: ${{ inputs.rigour_config }}
+          SEALED: ${{ inputs.seal_to != '' }}
+          MAX_BILLED: ${{ inputs.max_billed_usd }}
+          BILLED_BOUND: ${{ inputs.billed_bound }}
+          BILLED_START: ${{ needs.start.outputs.billed_start }}
         run: |
           paid_args=(--max-heads "$MAX_HEADS")
           if [ -n "$SUBSAMPLE" ]; then paid_args+=(--subsample "$SUBSAMPLE"); fi
@@ -235,10 +267,21 @@ jobs:
           PY
           )
             paid_args+=(--model "$MODEL" --max-usd "$share" --provider "$PROVIDER")
+            # the billed cap is the whole run's, shared by every repo job through one start reading
+            if [ -n "$MAX_BILLED" ]; then
+              paid_args+=(--max-billed-usd "$MAX_BILLED" --billed-start "$BILLED_START" --billed-bound "$BILLED_BOUND")
+            fi
             for bound in $HEAD_BOUNDS; do paid_args+=(--head-bound "$bound"); done
           fi
           # word splitting of ENTRANTS is intended: one argument per entrant name
-          python -m bench run --entrants $ENTRANTS --repo "$REPO" --out "work/runs/$NAME" "${paid_args[@]}"
+          if [ "$SEALED" = "true" ]; then
+            # a private run: what the harness prints (per-entrant verdict counts, warnings) goes into the sealed records
+            mkdir -p "work/runs/$NAME/_logs"
+            python -m bench run --entrants $ENTRANTS --repo "$REPO" --out "work/runs/$NAME" "${paid_args[@]}" \
+              > "work/runs/$NAME/_logs/run-${REPO/\//__}.log" 2>&1
+          else
+            python -m bench run --entrants $ENTRANTS --repo "$REPO" --out "work/runs/$NAME" "${paid_args[@]}"
+          fi
       - name: Slug
         id: slug
         if: always()
@@ -277,8 +320,44 @@ jobs:
             { echo "check failed:"; tail -n 5 check.log; } > "work/runs/$NAME/_status/$SLUG-check.txt"
             echo "passed=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Score this repo and its spend (sealed runs; full runs only score)
+        if: always() && inputs.seal_to != ''
+        timeout-minutes: 90
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.start.outputs.name }}
+          SLUG: ${{ steps.slug.outputs.slug }}
+          PROVIDER: ${{ inputs.provider }}
+          MAX_HEADS: ${{ inputs.max_heads }}
+          DIAGNOSTIC: ${{ inputs.diagnostic }}
+        run: |
+          mkdir -p "results/$NAME" "work/runs/$NAME/_logs" work/corpus-one
+          cp "work/corpus/$SLUG.json" work/corpus-one/
+          log="work/runs/$NAME/_logs/score-$SLUG.log"
+          if [ "$MAX_HEADS" = "0" ] && [ -z "$DIAGNOSTIC" ]; then
+            python -m bench score --run "work/runs/$NAME" --corpus work/corpus-one --out "results/$NAME" > "$log" 2>&1 \
+              || echo "score failed (see the sealed log)"
+          fi
+          spend_args=()
+          if [ "$PROVIDER" = "openrouter" ]; then spend_args=(--openrouter); fi
+          python -m bench spend --run "work/runs/$NAME" "${spend_args[@]}" > "results/$NAME/spend-$SLUG.md" 2>> "$log" \
+            || echo "spend failed (see the sealed log)"
+      - name: Seal the records and results (sealed runs)
+        if: always() && inputs.seal_to != ''
+        env:
+          SEAL_TO: ${{ inputs.seal_to }}
+          NAME: ${{ needs.start.outputs.name }}
+          SLUG: ${{ steps.slug.outputs.slug }}
+        run: .github/scripts/seal.sh "$NAME" "$SLUG"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && inputs.seal_to != ''
+        with:
+          name: sealed-${{ steps.slug.outputs.slug }}
+          path: sealed
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && inputs.seal_to == ''
         with:
           name: runs-${{ steps.slug.outputs.slug }}
           path: |
@@ -291,7 +370,8 @@ jobs:
   score:
     needs: [start, review]
     # a failed repo's review job must not lose the others: score whatever was recorded
-    if: always() && needs.start.result == 'success'
+    # (a sealed run scores in each repo job and publishes nothing, not even a draft)
+    if: always() && needs.start.result == 'success' && inputs.seal_to == ''
     runs-on: ubuntu-latest
     timeout-minutes: 340  # file versions come through the rate-limited API
     env:
@@ -308,12 +388,9 @@ jobs:
       - name: Fetch the frozen corpus
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.corpus_tag }}
-        run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.json' --dir release
-          mkdir -p work/corpus work/points
-          for f in release/corpus-*.json; do mv "$f" "work/corpus/${f#release/corpus-}"; done
-          for f in release/points-*.json; do mv "$f" "work/points/${f#release/points-}"; done
+          CORPUS_TAG: ${{ inputs.corpus_tag }}
+          CORPUS_RUN: ${{ inputs.corpus_run }}
+        run: .github/scripts/fetch-corpus.sh
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: runs-*
